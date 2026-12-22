@@ -64,18 +64,29 @@ async function run(promise, okMsg) {
 }
 
 /* ---------- carregar dados ---------- */
+async function fetchAll(make) {
+  const out = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await make().range(from, from + 999);
+    if (error) return { data: null, error };
+    out.push(...data);
+    if (data.length < 1000) break;
+  }
+  return { data: out, error: null };
+}
 async function loadAll() {
   TODAY = iso(new Date());
-  const since = addDays(TODAY, -45);
+  const isParent = me && me.papel === "responsavel";
+  const since = addDays(TODAY, isParent ? -120 : -10), sinceMsg = addDays(TODAY, -120);
   const r = await Promise.all([
     sb.from("turmas").select("*").order("ordem"),
-    sb.from("alunos").select("*").order("nome"),
-    sb.from("agendas").select("*").gte("data", since),
+    fetchAll(() => sb.from("alunos").select("*").order("nome").order("id")),
+    fetchAll(() => sb.from("agendas").select("*").gte("data", since).order("id")),
     sb.from("avisos").select("*").order("criado_em", { ascending: false }).limit(60),
-    sb.from("avisos_lidos").select("*"),
-    sb.from("mensagens").select("*").order("criado_em"),
+    fetchAll(() => sb.from("avisos_lidos").select("*").order("lido_em").order("aviso_id")),
+    fetchAll(() => sb.from("mensagens").select("*").gte("criado_em", sinceMsg + "T00:00:00").order("criado_em").order("id")),
     sb.from("lembretes").select("*").eq("data", TODAY),
-    sb.from("acessos").select("*"),
+    fetchAll(() => sb.from("acessos").select("*").order("criado_em").order("id")),
   ]);
   const bad = r.find(x => x.error); if (bad) throw bad.error;
   const [tu, al, ag, av, lid, ms, le, ac] = r.map(x => x.data);
@@ -125,9 +136,11 @@ async function boot() {
   }
   booting = false; render();
 }
+sb.auth.onAuthStateChange((ev) => { if (ev === "SIGNED_OUT" && sess && !ui.leaving) { S = null; me = null; sess = null; ui = { err: "Sua sessão terminou. Entre novamente." }; document.getElementById("modal")?.remove(); render(); } });
+function isAuthErr(e) { return e && (e.status === 401 || e.code === "PGRST301" || /jwt|expired|not authenticated/i.test(e.message || "")); }
 async function refresh() {
   if (!sess || document.hidden) return;
-  try { await loadAll(); reconcile(); } catch (e) { return; }
+  try { await loadAll(); reconcile(); } catch (e) { if (isAuthErr(e)) { await sb.auth.signOut().catch(() => {}); } return; }
   const a = document.activeElement;
   const typing = a && ["INPUT", "TEXTAREA", "SELECT"].includes(a.tagName) && $app.contains(a);
   if (!ui.form && !typing && !document.getElementById("modal")) render();
@@ -158,6 +171,7 @@ async function login() {
   ui.busy = false; render();
 }
 async function logout() {
+  ui.leaving = true;
   await sb.auth.signOut().catch(() => {});
   S = null; me = null; sess = null; ui = {}; document.getElementById("modal")?.remove(); render();
 }
@@ -321,18 +335,16 @@ function copyPrev() {
 function setF(f, v) { ui.form.e[f] = ui.form.e[f] === v ? "" : v; drawForm(); }
 function togLevar(o) { const l = ui.form.e.levar = ui.form.e.levar || []; const i = l.indexOf(o); i >= 0 ? l.splice(i, 1) : l.push(o); drawForm(); }
 async function saveForm() {
-  const { sid, date, e } = ui.form, old = ent(date, sid);
-  const same = old && ["humor", "almoco", "lanche", "soneca", "higiene", "atividades", "saude", "recado"].every(f => (old[f] || "") === (e[f] || "")) && JSON.stringify(old.levar || []) === JSON.stringify(e.levar || []);
+  const { sid, date, e } = ui.form;
   const btn = document.getElementById("savebtn"); if (btn) btn.disabled = true;
   const row = {
     aluno_id: sid, data: date, humor: e.humor || null, almoco: e.almoco || null, lanche: e.lanche || null, soneca: e.soneca || null,
     higiene: e.higiene || null, atividades: e.atividades || null, saude: e.saude || null, recado: e.recado || null, levar: e.levar || [],
-    ciente: same ? !!old.ciente : false, atualizado_em: new Date().toISOString(),
   };
-  const r = await run(sb.from("agendas").upsert(row, { onConflict: "aluno_id,data" }));
+  const r = await run(sb.from("agendas").upsert(row, { onConflict: "aluno_id,data" }).select().single());
   if (!r) { if (btn) btn.disabled = false; return; }
-  const turma = old?.turma || "";
-  S.entries[date + "|" + sid] = { ...e, turma, at: Date.now(), ciente: row.ciente };
+  const d = r.data;
+  S.entries[date + "|" + sid] = { ...e, turma: d.turma_recado || "", at: Date.parse(d.atualizado_em), ciente: !!d.ciente };
   closeModal(); render(); toast(isDone(e) ? "Agenda enviada! ✅" : "Salvo (faltam itens principais)");
 }
 function openClassNote() {
@@ -398,7 +410,7 @@ function parentView() {
   }
   if (tab === "avisos") {
     const un = avs.filter(a => !a.readBy.includes(me.id));
-    un.forEach(a => { a.readBy.push(me.id); sb.rpc("marcar_aviso_lido", { p_aviso: a.id }); });
+    un.forEach(a => { a.readBy.push(me.id); sb.rpc("marcar_aviso_lido", { p_aviso: a.id }).then(() => {}, () => { a.readBy = a.readBy.filter(x => x !== me.id); }); });
     body = `<div class="h">Mural da escola</div>` + (avs.length ? avs.map(a => `<div class="card aviso"><b>📢 Direção</b> <span class="muted">${new Date(a.at).toLocaleDateString("pt-BR")}</span><div style="margin-top:4px">${esc(a.text)}</div></div>`).join("") : `<div class="empty">Sem avisos</div>`);
   }
   if (tab === "msg") {
