@@ -191,12 +191,66 @@ function loginView() {
     if (installEvt) inst = `<div class="install row"><span style="font-size:26px">📲</span><div class="grow"><b>Instale o app</b><div class="muted">Fica na tela inicial do celular.</div></div><button class="btn sm blue" onclick="doInstall()">Instalar</button></div>`;
     else if (ios) inst = `<div class="install">📲 <b>Para instalar no iPhone:</b> toque em <b>Compartilhar</b> e depois em <b>Adicionar à Tela de Início</b>.</div>`;
   }
-  return `<div class="login"><img src="${LOGO}" alt="Escola de Educação Infantil Vitória"><h1>Agenda Escolar</h1><p class="sub">Onde o amor ensina e os valores crescem</p>
-  <div class="picker" style="margin-top:6px"><h3>Entrar</h3><p class="muted" style="margin:6px 0 12px">Digite o código de acesso entregue pela escola. Ele já mostra a sua tela: professora, responsável ou direção.</p>
+  const head = `<div class="login"><img src="${LOGO}" alt="Escola de Educação Infantil Vitória"><h1>Agenda Escolar</h1><p class="sub">Onde o amor ensina e os valores crescem</p>`;
+  const err = ui.err ? `<div class="err">${esc(ui.err)}</div>` : "";
+  const btn = (fn, txt, busyTxt) => `<div style="margin-top:14px"><button class="btn full" ${ui.busy ? "disabled" : ""} onclick="${fn}">${ui.busy ? busyTxt : txt}</button></div>`;
+  const inp = (id, label, type, extra) => `<div class="lbl" style="margin-top:12px">${label}</div><input type="${type}" id="${id}" ${extra || ""}>`;
+  if (ui.mode === "dir") {
+    return head + `<div class="picker" style="margin-top:6px"><button class="back" onclick="setMode(null)">‹ Voltar</button><h3>Entrada da direção</h3>
+    ${inp("dmail", "E-mail", "email", `autocomplete="username" autocapitalize="none" spellcheck="false" value="${esc(ui.email || "")}" oninput="ui.email=this.value"`)}
+    ${inp("dpass", "Senha", "password", `autocomplete="current-password" onkeydown="if(event.key==='Enter')dirLogin()"`)}
+    ${err}${btn("dirLogin()", "Entrar", "Entrando…")}
+    <p class="muted" style="margin-top:14px;font-size:13px">Primeira vez aqui? <button class="back" style="margin:0;font-size:13px" onclick="setMode('setup')">Criar meu acesso da direção</button></p></div>${inst}</div>`;
+  }
+  if (ui.mode === "setup") {
+    return head + `<div class="picker" style="margin-top:6px"><button class="back" onclick="setMode('dir')">‹ Voltar</button><h3>Primeiro acesso da direção</h3>
+    <p class="muted" style="margin:6px 0 0">Use o código inicial que você recebeu uma única vez. Depois disso você entra só com e-mail e senha, e o código deixa de funcionar.</p>
+    ${inp("scode", "Código inicial", "text", `autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="VIT-0000-0000" value="${esc(ui.scode || "")}" oninput="ui.scode=this.value" style="text-transform:uppercase;font-weight:800;letter-spacing:.08em"`)}
+    ${inp("smail", "Seu e-mail", "email", `autocomplete="username" autocapitalize="none" spellcheck="false" value="${esc(ui.email || "")}" oninput="ui.email=this.value"`)}
+    ${inp("spass", "Crie uma senha (mínimo 8 caracteres)", "password", `autocomplete="new-password"`)}
+    ${inp("spass2", "Repita a senha", "password", `autocomplete="new-password" onkeydown="if(event.key==='Enter')dirSetup()"`)}
+    ${err}${btn("dirSetup()", "Criar acesso", "Salvando…")}</div>${inst}</div>`;
+  }
+  return head + `<div class="picker" style="margin-top:6px"><h3>Entrar</h3><p class="muted" style="margin:6px 0 12px">Digite o código de acesso entregue pela escola. Ele já mostra a sua tela: professora, auxiliar ou responsável.</p>
   <input type="text" id="code" placeholder="VIT-0000-0000" autocomplete="off" autocapitalize="characters" spellcheck="false" value="${esc(ui.code || "")}" oninput="ui.code=this.value" style="text-transform:uppercase;font-weight:800;letter-spacing:.08em;font-size:18px" onkeydown="if(event.key==='Enter')login()">
-  ${ui.err ? `<div class="err">${esc(ui.err)}</div>` : ""}
-  <div style="margin-top:14px"><button class="btn full" ${ui.busy ? "disabled" : ""} onclick="login()">${ui.busy ? "Entrando…" : "Entrar"}</button></div>
-  <p class="muted" style="margin-top:12px;font-size:12px">Perdeu o código? Peça à secretaria da escola.</p></div>${inst}</div>`;
+  ${err}${btn("login()", "Entrar", "Entrando…")}
+  <p class="muted" style="margin-top:12px;font-size:12px">Perdeu o código? Peça à secretaria da escola.</p></div>
+  <button class="back" style="margin-top:16px" onclick="setMode('dir')">👑 Sou da direção (entrar com e-mail e senha)</button>${inst}</div>`;
+}
+function setMode(m) { ui.mode = m; ui.err = null; render(); }
+async function afterAuth() {
+  const { data: { user } } = await sb.auth.getUser();
+  await start(user.id);
+  ui = { cur: sess.cur };
+}
+async function dirLogin() {
+  const email = (document.getElementById("dmail").value || "").trim(), pass = document.getElementById("dpass").value;
+  if (!email || !pass) { ui.err = "Digite o e-mail e a senha."; render(); return; }
+  ui.busy = true; ui.err = null; ui.email = email; render();
+  try {
+    const { error } = await sb.auth.signInWithPassword({ email, password: pass });
+    if (error) throw new Error(/invalid|credentials/i.test(error.message) ? "E-mail ou senha incorretos." : error.message);
+    await afterAuth();
+    if (sess.role !== "director") { await logout(); ui.err = "Este e-mail não é da direção. Use o código de acesso na tela inicial."; ui.mode = null; }
+  } catch (e) { ui.err = errMsg(e); sess = null; me = null; }
+  ui.busy = false; render();
+}
+async function dirSetup() {
+  const codigo = (document.getElementById("scode").value || "").trim(), email = (document.getElementById("smail").value || "").trim();
+  const p1 = document.getElementById("spass").value, p2 = document.getElementById("spass2").value;
+  if (!codigo || !email || !p1) { ui.err = "Preencha todos os campos."; render(); return; }
+  if (p1.length < 8) { ui.err = "A senha precisa ter pelo menos 8 caracteres."; render(); return; }
+  if (p1 !== p2) { ui.err = "As senhas não são iguais."; render(); return; }
+  ui.busy = true; ui.err = null; ui.email = email; ui.scode = codigo; render();
+  try {
+    const r = await fetch(CFG.url + "/functions/v1/primeiro_acesso", { method: "POST", headers: { "Content-Type": "application/json", apikey: CFG.key }, body: JSON.stringify({ codigo, email, senha: p1 }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.erro || "Não foi possível criar o acesso.");
+    const { error } = await sb.auth.signInWithPassword({ email: email.toLowerCase(), password: p1 });
+    if (error) throw error;
+    await afterAuth(); toast("Acesso da direção criado ✅");
+  } catch (e) { ui.err = errMsg(e); sess = null; me = null; }
+  ui.busy = false; render();
 }
 async function doInstall() { if (!installEvt) return; installEvt.prompt(); await installEvt.userChoice.catch(() => {}); installEvt = null; render(); }
 addEventListener("beforeinstallprompt", e => { e.preventDefault(); installEvt = e; if (!sess && !booting) render(); });
